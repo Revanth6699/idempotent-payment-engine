@@ -12,6 +12,10 @@ from backend.app.services.transaction_state_service import (
 from backend.app.processors.simulator_processor import ProcessorStatus
 
 
+class PaymentIntentNotFoundError(ValueError):
+    """Raised when the payment intent is absent or belongs to another merchant."""
+
+
 class TransactionOrchestratorService:
     @staticmethod
     def start_transaction(
@@ -35,7 +39,7 @@ class TransactionOrchestratorService:
         payment_intent = payment_query.with_for_update().first()
 
         if payment_intent is None:
-            raise ValueError("PaymentIntent not found")
+            raise PaymentIntentNotFoundError("PaymentIntent not found")
 
         existing_transaction = (
             db.query(Transaction)
