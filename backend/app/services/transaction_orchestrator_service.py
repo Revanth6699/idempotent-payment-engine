@@ -19,13 +19,20 @@ class TransactionOrchestratorService:
         payment_intent_id: UUID,
         provider: str,
         outcome: str = "SUCCESS",
+        merchant_id: UUID | None = None,
     ) -> Transaction:
-        payment_intent = (
-            db.query(PaymentIntent)
-            .filter(PaymentIntent.id == payment_intent_id)
-            .with_for_update()
-            .first()
+        payment_query = db.query(PaymentIntent).filter(
+            PaymentIntent.id == payment_intent_id
         )
+
+        # API callers must supply the authenticated merchant ID. The optional
+        # value remains available to trusted internal workflows and tests.
+        if merchant_id is not None:
+            payment_query = payment_query.filter(
+                PaymentIntent.merchant_id == merchant_id
+            )
+
+        payment_intent = payment_query.with_for_update().first()
 
         if payment_intent is None:
             raise ValueError("PaymentIntent not found")
