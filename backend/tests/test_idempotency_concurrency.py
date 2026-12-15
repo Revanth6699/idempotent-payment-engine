@@ -240,3 +240,64 @@ def test_different_merchants_can_reuse_same_idempotency_key():
         assert second_payment.merchant_id == second_merchant_id
     finally:
         db.close()
+
+
+
+def test_merchant_cannot_start_another_merchants_payment():
+    owner_merchant_id = create_test_merchant()
+    other_merchant_id = create_test_merchant()
+    payment_data = PaymentIntentCreate(
+        merchant_reference="OWNED-ORDER",
+        idempotency_key="OWNERSHIP-" + uuid4().hex,
+        amount=Decimal("175.00"),
+        currency="INR",
+    )
+
+    db = SessionLocal()
+    try:
+        payment_intent = IdempotencyService.get_or_create_payment_intent(
+            db,
+            payment_data,
+            merchant_id=owner_merchant_id,
+        )
+
+        with pytest.raises(PaymentIntentNotFoundError):
+            TransactionOrchestratorService.start_transaction(
+                db=db,
+                payment_intent_id=payment_intent.id,
+                provider="SIMULATOR",
+                merchant_id=other_merchant_id,
+            )
+    finally:
+        db.close()
+
+
+def test_legacy_unscoped_key_cannot_be_reused():
+    merchant_id = create_test_merchant()
+    idempotency_key = "LEGACY-" + uuid4().hex
+
+    db = SessionLocal()
+    try:
+        legacy_payment = PaymentIntent(
+            merchant_reference="LEGACY-ORDER",
+            idempotency_key=idempotency_key,
+            amount=Decimal("90.00"),
+            currency="INR",
+            status="CREATED",
+        )
+        db.add(legacy_payment)
+        db.commit()
+
+        with pytest.raises(IdempotencyConflictError):
+            IdempotencyService.get_or_create_payment_intent(
+                db,
+                PaymentIntentCreate(
+                    merchant_reference="LEGACY-ORDER",
+                    idempotency_key=idempotency_key,
+                    amount=Decimal("90.00"),
+                    currency="INR",
+                ),
+                merchant_id=merchant_id,
+            )
+    finally:
+        db.close()
