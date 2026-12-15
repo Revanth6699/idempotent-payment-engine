@@ -2,18 +2,45 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import func
 
 from backend.app.core.database import SessionLocal
 from backend.app.models.payment import PaymentIntent, Transaction
+from backend.app.models.user_model import User
 from backend.app.schemas.payment_schemas import PaymentIntentCreate
-from backend.app.services.idempotency_service import IdempotencyService
+from backend.app.services.idempotency_service import (
+    IdempotencyConflictError,
+    IdempotencyService,
+)
 from backend.app.services.transaction_orchestrator_service import (
     TransactionOrchestratorService,
 )
 
 
-def create_payment_intent(idempotency_key: str):
+def create_test_merchant():
+    db = SessionLocal()
+    suffix = uuid4().hex
+
+    try:
+        merchant = User(
+            user_id=f"USR-{suffix[:10].upper()}",
+            first_name="Idempotency",
+            last_name="Test",
+            email=f"{suffix}@idempotency.test",
+            mobile_number=f"+91{suffix[:10]}",
+            password_hash="test-only-hash",
+            is_active=True,
+        )
+        db.add(merchant)
+        db.commit()
+        db.refresh(merchant)
+        return merchant.id
+    finally:
+        db.close()
+
+
+def create_payment_intent(idempotency_key: str, merchant_id):
     db = SessionLocal()
 
     try:
@@ -27,6 +54,7 @@ def create_payment_intent(idempotency_key: str):
         payment_intent = IdempotencyService.get_or_create_payment_intent(
             db,
             payment_data,
+            merchant_id=merchant_id,
         )
 
         return payment_intent.id
@@ -37,16 +65,16 @@ def create_payment_intent(idempotency_key: str):
 
 def test_concurrent_idempotency():
     """
-    Multiple concurrent requests using the same idempotency key
-    must return the same PaymentIntent.
+    Concurrent requests from one merchant using the same key and payload
+    must return the same persisted PaymentIntent.
     """
-
+    merchant_id = create_test_merchant()
     idempotency_key = "CONCURRENT-" + uuid4().hex
 
     with ThreadPoolExecutor(max_workers=5) as executor:
         returned_ids = list(
             executor.map(
-                lambda _: create_payment_intent(idempotency_key),
+                lambda _: create_payment_intent(idempotency_key, merchant_id),
                 range(5),
             )
         )
@@ -57,7 +85,8 @@ def test_concurrent_idempotency():
         database_count = (
             db.query(func.count(PaymentIntent.id))
             .filter(
-                PaymentIntent.idempotency_key == idempotency_key
+                PaymentIntent.merchant_id == merchant_id,
+                PaymentIntent.idempotency_key == idempotency_key,
             )
             .scalar()
         )
@@ -91,7 +120,6 @@ def test_concurrent_transaction_idempotency():
     Multiple concurrent transaction-start requests for the same
     PaymentIntent must result in only one financial Transaction.
     """
-
     setup_db = SessionLocal()
 
     try:
@@ -146,3 +174,69 @@ def test_concurrent_transaction_idempotency():
 
     finally:
         verification_db.close()
+
+
+def test_same_merchant_key_with_different_payload_returns_conflict():
+    merchant_id = create_test_merchant()
+    idempotency_key = "PAYLOAD-" + uuid4().hex
+
+    first_request = PaymentIntentCreate(
+        merchant_reference="ORDER-100",
+        idempotency_key=idempotency_key,
+        amount=Decimal("100.00"),
+        currency="INR",
+    )
+    changed_request = PaymentIntentCreate(
+        merchant_reference="ORDER-100",
+        idempotency_key=idempotency_key,
+        amount=Decimal("101.00"),
+        currency="INR",
+    )
+
+    db = SessionLocal()
+    try:
+        IdempotencyService.get_or_create_payment_intent(
+            db,
+            first_request,
+            merchant_id=merchant_id,
+        )
+
+        with pytest.raises(IdempotencyConflictError):
+            IdempotencyService.get_or_create_payment_intent(
+                db,
+                changed_request,
+                merchant_id=merchant_id,
+            )
+    finally:
+        db.close()
+
+
+def test_different_merchants_can_reuse_same_idempotency_key():
+    first_merchant_id = create_test_merchant()
+    second_merchant_id = create_test_merchant()
+    idempotency_key = "CROSS-MERCHANT-" + uuid4().hex
+    payment_data = PaymentIntentCreate(
+        merchant_reference="SHARED-ORDER-REF",
+        idempotency_key=idempotency_key,
+        amount=Decimal("250.00"),
+        currency="INR",
+    )
+
+    db = SessionLocal()
+    try:
+        first_payment = IdempotencyService.get_or_create_payment_intent(
+            db,
+            payment_data,
+            merchant_id=first_merchant_id,
+        )
+        second_payment = IdempotencyService.get_or_create_payment_intent(
+            db,
+            payment_data,
+            merchant_id=second_merchant_id,
+        )
+
+        assert first_payment.id != second_payment.id
+        assert first_payment.merchant_id == first_merchant_id
+        assert second_payment.merchant_id == second_merchant_id
+    finally:
+        db.close()
