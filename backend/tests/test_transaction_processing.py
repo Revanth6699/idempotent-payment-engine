@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from backend.app.core.database import SessionLocal
 from backend.app.models.payment import PaymentIntent
+from backend.app.models.user_model import User
 from backend.app.processors.simulator_processor import ProcessorStatus
 from backend.app.schemas.payment_schemas import PaymentIntentCreate
 from backend.app.services.payment_service import PaymentService
@@ -16,6 +17,20 @@ def test_processor_state_transitions():
 
     try:
         run_id = uuid4().hex[:12]
+        suffix = uuid4().hex
+
+        merchant = User(
+            user_id=f"USR-{suffix[:10].upper()}",
+            first_name="Processor",
+            last_name="Test",
+            email=f"{suffix}@processor-test.local",
+            mobile_number=f"+91{suffix[:10]}",
+            password_hash="test-only-hash",
+            is_active=True,
+        )
+        db.add(merchant)
+        db.commit()
+        db.refresh(merchant)
 
         outcomes = [
             (
@@ -47,13 +62,14 @@ def test_processor_state_transitions():
             expected_status,
         ) in outcomes:
             payment_intent = PaymentService.create_payment_intent(
-                db,
-                PaymentIntentCreate(
+                db=db,
+                payment_data=PaymentIntentCreate(
                     merchant_reference=merchant_reference,
                     idempotency_key=idempotency_key,
                     amount=Decimal("100.00"),
                     currency="INR",
                 ),
+                merchant_id=merchant.id,
             )
 
             transaction = TransactionOrchestratorService.start_transaction(
@@ -61,6 +77,7 @@ def test_processor_state_transitions():
                 payment_intent_id=payment_intent.id,
                 provider="SIMULATED_PROVIDER",
                 outcome=outcome.value,
+                merchant_id=merchant.id,
             )
 
             updated_payment_intent = db.get(
