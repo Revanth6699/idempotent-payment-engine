@@ -1,7 +1,10 @@
+from uuid import UUID
+
 from sqlalchemy.orm import Session
 
 from backend.app.models.payment import PaymentIntent
 from backend.app.schemas.payment_schemas import PaymentIntentCreate
+from backend.app.services.idempotency_service import IdempotencyService
 
 
 class PaymentService:
@@ -9,17 +12,11 @@ class PaymentService:
     def create_payment_intent(
         db: Session,
         payment_data: PaymentIntentCreate,
+        merchant_id: UUID,
     ) -> PaymentIntent:
-        payment_intent = PaymentIntent(
-            merchant_reference=payment_data.merchant_reference,
-            idempotency_key=payment_data.idempotency_key,
-            amount=payment_data.amount,
-            currency=payment_data.currency.upper(),
-            status="CREATED",
+        """Create a payment through the authoritative idempotency service."""
+        return IdempotencyService.get_or_create_payment_intent(
+            db=db,
+            payment_data=payment_data,
+            merchant_id=merchant_id,
         )
-
-        db.add(payment_intent)
-        db.commit()
-        db.refresh(payment_intent)
-
-        return payment_intent
