@@ -29,20 +29,16 @@ def start_transaction(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ) -> TransactionResponse:
-
     """
-    Start transaction processing for an existing PaymentIntent.
-
-    The normal client flow uses the default simulator provider and does not
-    expose processor outcome selection. The outcome parameter remains available
-    for authorized failure/unknown simulation.
+    Start transaction processing only for a PaymentIntent owned by
+    the authenticated merchant.
     """
-
     transaction = TransactionOrchestratorService.start_transaction(
         db=db,
         payment_intent_id=payment_intent_id,
         provider=provider,
         outcome=outcome,
+        merchant_id=current_user.id,
     )
 
     return transaction
