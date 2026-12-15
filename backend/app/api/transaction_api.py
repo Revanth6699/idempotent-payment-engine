@@ -1,11 +1,12 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.schemas.payment_schemas import TransactionResponse
 from backend.app.services.transaction_orchestrator_service import (
+    PaymentIntentNotFoundError,
     TransactionOrchestratorService,
 )
 from backend.app.core.security import get_current_user
@@ -33,12 +34,21 @@ def start_transaction(
     Start transaction processing only for a PaymentIntent owned by
     the authenticated merchant.
     """
-    transaction = TransactionOrchestratorService.start_transaction(
-        db=db,
-        payment_intent_id=payment_intent_id,
-        provider=provider,
-        outcome=outcome,
-        merchant_id=current_user.id,
-    )
-
-    return transaction
+    try:
+        return TransactionOrchestratorService.start_transaction(
+            db=db,
+            payment_intent_id=payment_intent_id,
+            provider=provider,
+            outcome=outcome,
+            merchant_id=current_user.id,
+        )
+    except PaymentIntentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="PaymentIntent not found",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
