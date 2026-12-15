@@ -2,7 +2,14 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, func
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -10,10 +17,23 @@ from backend.app.core.database import Base
 
 class PaymentIntent(Base):
     __tablename__ = "payment_intents"
+    __table_args__ = (
+        UniqueConstraint(
+            "merchant_id",
+            "idempotency_key",
+            name="uq_payment_intents_merchant_idempotency",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
         default=uuid.uuid4,
+    )
+
+    merchant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=True,
+        index=True,
     )
 
     merchant_reference: Mapped[str] = mapped_column(
@@ -25,8 +45,12 @@ class PaymentIntent(Base):
     idempotency_key: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
-        unique=True,
         index=True,
+    )
+
+    request_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
     )
 
     amount: Mapped[Decimal] = mapped_column(
