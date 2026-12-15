@@ -14,6 +14,7 @@ from backend.app.services.idempotency_service import (
     IdempotencyService,
 )
 from backend.app.services.transaction_orchestrator_service import (
+    PaymentIntentNotFoundError,
     TransactionOrchestratorService,
 )
 
