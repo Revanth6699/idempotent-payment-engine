@@ -27,14 +27,18 @@ def reconcile_transaction(
     current_user=Depends(get_current_user),
 ) -> Transaction:
     """
-    Reconcile an UNKNOWN transaction.
-
-    Authentication is required before reconciliation is allowed.
+    Reconcile an UNKNOWN transaction belonging to the authenticated merchant.
     """
-
     transaction = (
         db.query(Transaction)
-        .filter(Transaction.id == transaction_id)
+        .join(
+            PaymentIntent,
+            PaymentIntent.id == Transaction.payment_intent_id,
+        )
+        .filter(
+            Transaction.id == transaction_id,
+            PaymentIntent.merchant_id == current_user.id,
+        )
         .first()
     )
 
@@ -46,14 +50,17 @@ def reconcile_transaction(
 
     payment_intent = (
         db.query(PaymentIntent)
-        .filter(PaymentIntent.id == transaction.payment_intent_id)
+        .filter(
+            PaymentIntent.id == transaction.payment_intent_id,
+            PaymentIntent.merchant_id == current_user.id,
+        )
         .first()
     )
 
     if payment_intent is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Payment intent not found",
+            detail="Transaction not found",
         )
 
     try:
