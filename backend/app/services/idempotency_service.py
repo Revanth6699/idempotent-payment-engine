@@ -37,9 +37,8 @@ class IdempotencyService:
         existing_payment: PaymentIntent,
         request_fingerprint: str,
     ) -> PaymentIntent:
-        # Rows created before fingerprint persistence are legacy records.
-        # They cannot be safely replayed because their original payload
-        # cannot be verified.
+        # Legacy rows have no fingerprint, so their original request cannot
+        # be verified. Reject reuse rather than risk duplicate execution.
         if (
             existing_payment.request_fingerprint is None
             or existing_payment.request_fingerprint != request_fingerprint
@@ -56,12 +55,13 @@ class IdempotencyService:
         merchant_id: UUID,
     ) -> PaymentIntent:
         request_fingerprint = IdempotencyService._fingerprint(payment_data)
+        idempotency_key = payment_data.idempotency_key
 
         existing_payment = (
             db.query(PaymentIntent)
             .filter(
                 PaymentIntent.merchant_id == merchant_id,
-                PaymentIntent.idempotency_key == payment_data.idempotency_key,
+                PaymentIntent.idempotency_key == idempotency_key,
             )
             .first()
         )
@@ -72,10 +72,25 @@ class IdempotencyService:
                 request_fingerprint,
             )
 
+        # Protect against re-executing a key that was persisted before
+        # merchant ownership and request fingerprints were introduced.
+        legacy_payment = (
+            db.query(PaymentIntent)
+            .filter(
+                PaymentIntent.merchant_id.is_(None),
+                PaymentIntent.idempotency_key == idempotency_key,
+            )
+            .first()
+        )
+        if legacy_payment is not None:
+            raise IdempotencyConflictError(
+                "Idempotency key belongs to a legacy payment and cannot be reused"
+            )
+
         payment_intent = PaymentIntent(
             merchant_id=merchant_id,
             merchant_reference=payment_data.merchant_reference.strip(),
-            idempotency_key=payment_data.idempotency_key,
+            idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
             amount=payment_data.amount,
             currency=payment_data.currency.strip().upper(),
@@ -90,13 +105,13 @@ class IdempotencyService:
             db.rollback()
 
             # A concurrent request may have won the unique-key race.
-            # Only treat the failure as an idempotent replay when the
-            # merchant/key pair now exists; otherwise preserve the error.
+            # Only treat the failure as a replay when the same merchant/key
+            # pair now exists; preserve unrelated integrity errors.
             existing_payment = (
                 db.query(PaymentIntent)
                 .filter(
                     PaymentIntent.merchant_id == merchant_id,
-                    PaymentIntent.idempotency_key == payment_data.idempotency_key,
+                    PaymentIntent.idempotency_key == idempotency_key,
                 )
                 .first()
             )
